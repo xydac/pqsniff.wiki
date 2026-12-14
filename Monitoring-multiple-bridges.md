@@ -18,6 +18,11 @@ one report.
 ls /sys/class/net | grep '^br-'
 ```
 
+Bridge names vary. GL.iNet's firmware uses `br-lan` and `br-guest`, but plain OpenWrt with
+custom networks may have none of those (one Flint 2 on OpenWrt 25.12 had `br-everest`,
+`br-denali`, `br-alps` and `br-alaska`). The examples below use `br-lan br-guest`, so
+substitute the names this command prints.
+
 ## 2. Install the binary
 
 Put it in `/usr/bin`, **not** `/tmp/pqsniff`: that path is used for the log directory below.
@@ -35,15 +40,20 @@ Pick the file for your CPU (`uname -m`) from the
 ```sh
 for br in br-lan br-guest; do
   mkdir -p /tmp/pqsniff/$br
-  pqsniff -i $br -d /tmp/pqsniff/$br --no-promisc -s 3600 &
+  setsid pqsniff -i $br -d /tmp/pqsniff/$br --no-promisc -s 3600 </dev/null >/dev/null 2>&1 &
 done
+ps w | grep '[p]qsniff'      # one line per bridge
 ```
 
 `-s 3600` stops each process after an hour. Leave it out to run until you `killall pqsniff`.
 
+`setsid` keeps the captures running after you log out of SSH. A plain `&` can end them
+when the session closes. OpenWrt's BusyBox has no `nohup`, and `start-stop-daemon` won't start a
+second copy of the same binary ("already running"), so it would watch only the first bridge.
+
 ## 3b. Permanent: one service, one instance per bridge
 
-Save this as `/etc/init.d/pqsniff` and edit `BRIDGES`:
+Save this as `/etc/init.d/pqsniff` and set `BRIDGES` to your bridge names:
 
 ```sh
 #!/bin/sh /etc/rc.common
