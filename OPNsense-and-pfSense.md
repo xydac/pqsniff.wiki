@@ -1,58 +1,80 @@
-pqsniff runs on OPNsense and pfSense (both FreeBSD, amd64) since 0.3.0. On the firewall it sees
-every connection between your LAN and the internet, so one process on the LAN interface covers
-the whole network. This page installs it, tries it, and keeps it running across reboots.
+Your firewall is the one box every connection passes through, which makes it the best place to
+answer "how much of my network already uses post-quantum crypto?". From 0.3.0 on, pqsniff runs
+on OPNsense and pfSense (both are FreeBSD underneath). One copy on the LAN interface covers every
+phone, laptop and smart TV behind it.
 
-## 1. Get a shell
+By the end of this page you'll have pqsniff installed, you'll have watched it live, and it will
+keep logging across reboots. It takes about ten minutes.
 
-- **OPNsense**: enable SSH under System → Settings → Administration → Secure Shell (allow root
-  login, or log in as an admin user and `sudo su`). Or use the console and pick option 8, Shell.
-- **pfSense**: Diagnostics → Command Prompt works for one-off commands. For the steps below, enable
-  SSH under System → Advanced → Admin Access, or pick option 8, Shell, on the console.
+> **What pqsniff does and doesn't do:** it reads the parts of TLS, QUIC and SSH handshakes that
+> are sent unencrypted, and writes one line per connection. It never blocks or changes traffic,
+> and it doesn't keep anything after the handshake: no page contents, no passwords.
 
-## 2. Install the binary
+## 1. Open a shell on the firewall
 
-Third-party programs go in `/usr/local/bin` on FreeBSD:
+Everything below runs as root in a shell.
+
+- **OPNsense**: turn on SSH under *System → Settings → Administration → Secure Shell*, then
+  `ssh root@<firewall-ip>`. No SSH? On the console, option **8) Shell** works too.
+- **pfSense**: turn on SSH under *System → Advanced → Admin Access*, or use option **8) Shell** on
+  the console. (*Diagnostics → Command Prompt* in the web UI is fine for single commands, but
+  awkward for the steps below.)
+
+## 2. Install pqsniff
+
+pqsniff is a single binary with no dependencies. Download it, check it, put it in place:
 
 ```sh
 cd /tmp
 fetch https://github.com/xydac/pqsniff/releases/latest/download/pqsniff-x86_64-unknown-freebsd
 fetch https://github.com/xydac/pqsniff/releases/latest/download/SHA256SUMS
-sha256sum -c --ignore-missing SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS     # should print: pqsniff-x86_64-unknown-freebsd: OK
 mkdir -p /usr/local/bin
 install -m 755 pqsniff-x86_64-unknown-freebsd /usr/local/bin/pqsniff
 pqsniff -V
 ```
 
-## 3. Pick the interface
+`/usr/local/bin` is where FreeBSD keeps programs that aren't part of the base system, so firmware
+updates leave it alone.
 
-Use the network card of your LAN, as FreeBSD names it: `igb1`, `em1`, `ix1`, `vtnet1` (on a
-VM) and so on. OPNsense shows it under Interfaces → Assignments, pfSense under
-Interfaces → Assignments too; `ifconfig -l` lists them all. A VLAN interface works
-(`vlan0.10` on OPNsense, `igb1.10` on pfSense).
+## 3. Find your LAN interface
 
-Watch the LAN, not the WAN:
+pqsniff needs the FreeBSD name of your LAN network card, such as `igb1`, `em1`, `ix1`, or
+`vtnet1` if the firewall is a VM. You'll find it under *Interfaces → Assignments* (both OPNsense
+and pfSense), or run `ifconfig -l` to list every interface.
 
-- the LAN side still has the devices' own IP and MAC addresses, so the report can tell
-  devices apart (the WAN side only sees the firewall's address after NAT);
-- a PPPoE WAN (`pppoe0`) isn't an Ethernet interface, and pqsniff refuses it. So are `lo0`,
-  WireGuard (`wg0`), OpenVPN (`ovpn*`) and IPsec (`enc0`).
+**Why the LAN and not the WAN?** On the LAN side every device still has its own IP and MAC
+address, so the report can tell your phone from your TV. On the WAN side everything has already
+been NATed to the firewall's address.
 
-## 4. Try it
+VLANs work fine: `vlan0.10` on OPNsense, `igb1.10` on pfSense.
+
+Some interfaces won't work, and pqsniff says so instead of showing nothing: PPPoE (`pppoe0`),
+WireGuard (`wg0`), OpenVPN (`ovpn*`), IPsec (`enc0`) and loopback (`lo0`). pqsniff reads Ethernet
+frames, and those interfaces carry something else.
+
+## 4. Watch it live
+
+Replace `igb1` with your interface:
 
 ```sh
 pqsniff -i igb1 --no-promisc --tui
 ```
 
-Open a few websites on a phone or laptop on the LAN; the dashboard fills in. `q` quits. Without
-`--tui` it prints one colored line per connection.
+Now open a few websites on any device on your network. Connections appear within a second or
+two. The dashboard has six tabs (Connections, Overview, Devices, Servers, SSH, Problems): switch
+with `1`–`6` or Tab, filter with `/`, quit with `q`. Leave out `--tui` to get one colored line
+per connection instead.
 
-`--no-promisc` because the firewall already receives every packet it routes. Leave it out only
-when the interface is a switch mirror (SPAN) port.
+**What's `--no-promisc`?** Promiscuous mode makes a network card accept frames addressed to
+other machines. A firewall already receives every packet it routes, so it doesn't need that.
+Leave the flag out only when the interface is plugged into a switch's mirror (SPAN) port.
 
 ## 5. Keep it running
 
-`daemon` (part of FreeBSD) runs pqsniff in the background and restarts it if it stops. `-d`
-writes one JSON log file per hour:
+### Just for now
+
+To log in the background until the next reboot, use FreeBSD's built-in `daemon` tool:
 
 ```sh
 mkdir -p /var/log/pqsniff
@@ -60,72 +82,122 @@ daemon -f -r -P /var/run/pqsniff.pid -o /var/log/pqsniff/pqsniff.err \
   /usr/local/bin/pqsniff -i igb1 -d /var/log/pqsniff --no-promisc
 ```
 
-Stop it with `pkill -F /var/run/pqsniff.pid`. `-f` detaches it from your SSH session, `-r`
-restarts it if it exits, and its error messages go to `pqsniff.err`.
+- `-f` detaches it from your SSH session, so you can log out.
+- `-r` restarts pqsniff if it ever exits.
+- `-o` keeps pqsniff's error messages in `pqsniff.err`.
+- `-d /var/log/pqsniff` tells pqsniff to write one JSON log file per hour there.
 
-### Start it at boot
+Stop it with `pkill -F /var/run/pqsniff.pid`.
 
-**OPNsense** runs every script in `/usr/local/etc/rc.syshook.d/start/` at boot. Save this as
-`/usr/local/etc/rc.syshook.d/start/90-pqsniff` and set `IFACES`:
+### Across reboots (OPNsense)
+
+At boot, OPNsense runs every script in `/usr/local/etc/rc.syshook.d/start/`. Save the script
+below as `/usr/local/etc/rc.syshook.d/start/90-pqsniff` and edit the settings at the top:
 
 ```sh
 #!/bin/sh
-# pqsniff on each interface, logs in /var/log/pqsniff/<interface>/, 7 days kept.
-IFACES="igb1"
-# stop the copy started earlier (if any) and wait until it is gone
-stop() { [ -f "$1" ] && pid=$(cat "$1") && kill "$pid" 2>/dev/null && pwait "$pid" 2>/dev/null; }
+# Start pqsniff at boot: one copy per interface, plus an hourly cleanup of old logs.
+# Running this script again restarts everything, so it is also how you apply changes.
+
+IFACES="igb1"              # interfaces to watch, space separated: "igb1 vlan0.10"
+LOGS=/var/log/pqsniff      # logs go to $LOGS/<interface>/tls-YYYYmmdd-HH.jsonl
+KEEP_DAYS=7                # delete logs older than this
+
+# Stop a copy started earlier (if there is one) and wait until it is gone.
+stop() {
+	[ -f "$1" ] && pid=$(cat "$1") && kill "$pid" 2>/dev/null && pwait "$pid" 2>/dev/null
+}
+
 for i in $IFACES; do
-	mkdir -p /var/log/pqsniff/$i
+	mkdir -p "$LOGS/$i"
 	stop /var/run/pqsniff-$i.pid
-	daemon -f -r -P /var/run/pqsniff-$i.pid -o /var/log/pqsniff/$i/pqsniff.err \
-		/usr/local/bin/pqsniff -i $i -d /var/log/pqsniff/$i --no-promisc
+	daemon -f -r -P /var/run/pqsniff-$i.pid -o "$LOGS/$i/pqsniff.err" \
+		/usr/local/bin/pqsniff -i "$i" -d "$LOGS/$i" --no-promisc
 done
-# hourly cleanup: delete logs older than 7 days
+
+# Once an hour, delete old logs. The sleep runs in the background so that stopping the loop
+# (kill → trap) takes effect at once instead of after up to an hour.
 stop /var/run/pqsniff-clean.pid
-daemon -f -P /var/run/pqsniff-clean.pid /bin/sh -c \
-	'trap "kill \$p; exit" TERM; while :; do find /var/log/pqsniff -name "tls-*.jsonl" -mmin +10080 -delete; sleep 3600 & p=$!; wait; done'
+daemon -f -P /var/run/pqsniff-clean.pid /bin/sh -c '
+	trap "kill \$p; exit" TERM
+	while :; do
+		find "'"$LOGS"'" -name "tls-*.jsonl" -mmin +'"$((KEEP_DAYS * 1440))"' -delete
+		sleep 3600 & p=$!
+		wait
+	done'
 ```
+
+Make it executable and start it right away, without rebooting:
 
 ```sh
 chmod +x /usr/local/etc/rc.syshook.d/start/90-pqsniff
-/usr/local/etc/rc.syshook.d/start/90-pqsniff     # start it now
-pgrep -lf pqsniff
+/usr/local/etc/rc.syshook.d/start/90-pqsniff
+pgrep -lf pqsniff          # one pqsniff per interface, plus the cleanup loop
 ```
 
-Running the script again restarts everything, so it is also how you apply a change to `IFACES`.
+### Across reboots (pfSense)
 
-**pfSense**: install the Shellcmd package (System → Package Manager) and add a `shellcmd` entry
-that runs the same script, saved somewhere like `/usr/local/etc/pqsniff.sh`.
+pfSense has no folder like that. Install the **Shellcmd** package (*System → Package Manager*),
+save the same script as `/usr/local/etc/pqsniff.sh`, `chmod +x` it, and add a Shellcmd entry
+that runs it.
 
-### Several interfaces
+### Watching several interfaces
 
-List them all in `IFACES` (`IFACES="igb1 vlan0.10 vlan0.20"`). Each gets its own process and
-its own log directory: with `-d`, file names are only `tls-YYYYmmdd-HH.jsonl`, so two processes
-must not share a directory. The logs don't record the interface; the directory name does.
-[[Monitoring multiple bridges]] has more on reading them together.
+Put them all in `IFACES`, e.g. `IFACES="igb1 vlan0.10 vlan0.20"`. Each one gets its own pqsniff
+and its own log folder. That matters because the log files are named only by the hour, so two
+copies writing to one folder would mix their lines. The log lines don't say which interface
+they came from; the folder name does. [[Monitoring multiple bridges]] has more on reading
+several at once.
 
-## 6. Look at the logs
+## 6. Read the logs
+
+`--report` opens the same dashboard over the saved logs:
 
 ```sh
-pqsniff --report /var/log/pqsniff/*/*.jsonl                 # every interface
-pqsniff --report -f '!pq' /var/log/pqsniff/igb1/*.jsonl     # what isn't post-quantum yet
+pqsniff --report /var/log/pqsniff/*/*.jsonl                  # everything
+pqsniff --report -f '!pq' /var/log/pqsniff/igb1/*.jsonl      # only what isn't post-quantum yet
+pqsniff --report /var/log/pqsniff/*/tls-20261215-*.jsonl     # one day
 ```
 
-Or copy them to your computer and run the same `--report` there (Linux, macOS, FreeBSD):
+Piped into `less` or a file, it prints the report as plain text.
+
+You don't have to do this on the firewall. Copy the logs and run the same command on your own
+machine (pqsniff runs on Linux, macOS and FreeBSD):
 
 ```sh
 scp -r root@192.168.1.1:/var/log/pqsniff ./firewall-logs
 pqsniff --report firewall-logs/*/*.jsonl
 ```
 
-## Notes
+The logs are plain JSON lines, one connection each, so `jq`, `grep` or a notebook work too.
 
-- A log line is a few hundred bytes per connection, so a busy home network writes a few MB a
-  day. If `/var/log` is a RAM disk (an option under System → Settings → Miscellaneous on
-  OPNsense), the logs are lost on reboot; shorten the cleanup (`-mmin +1440` = 1 day) so they
-  don't fill it.
-- pqsniff only reads handshakes; it doesn't block or change traffic.
-- An IPS running in inline (netmap) mode on the same interface, such as Suricata IPS or
-  Zenarmor, may take packets before pqsniff sees them. If the dashboard stays empty, try
-  another interface or the IDS (not IPS) mode.
-- Only amd64 builds are published. On ARM, build from source with `cargo build --release`.
+## Troubleshooting
+
+**The dashboard stays empty.** Make sure traffic really goes through that interface: browse from
+a device on that LAN, not from the firewall itself. If you run an IPS in inline mode on the same
+interface (Suricata in IPS mode, Zenarmor), it uses netmap and may take the packets before
+pqsniff sees them. Try IDS mode, or watch a different interface.
+
+**`not an Ethernet interface`**: you picked a PPPoE, VPN or loopback interface. Use the LAN card.
+
+**`Permission denied … (run as root)`**: pqsniff opens `/dev/bpf`, which needs root.
+
+**Something went wrong in the background.** Look in `/var/log/pqsniff/<interface>/pqsniff.err`.
+
+**`/var/log` is a RAM disk.** OPNsense can keep `/var/log` in memory (*System → Settings →
+Miscellaneous*). Then the logs vanish on reboot and share that memory, so lower `KEEP_DAYS` to 1.
+A busy home network writes a few MB a day.
+
+## Removing it
+
+```sh
+rm /usr/local/etc/rc.syshook.d/start/90-pqsniff     # on pfSense: remove the Shellcmd entry
+for f in /var/run/pqsniff-*.pid; do pkill -F "$f"; done
+rm -rf /usr/local/bin/pqsniff /var/log/pqsniff /var/run/pqsniff-*.pid
+```
+
+## Not on amd64?
+
+Release binaries are amd64 only. For an ARM firewall, build pqsniff on a FreeBSD machine with
+the same CPU type (`cargo install pqsniff`, or `cargo build --release` in a clone) and copy the
+binary over.
