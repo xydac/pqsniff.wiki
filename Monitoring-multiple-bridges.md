@@ -115,7 +115,7 @@ pqsniff --report /tmp/pqsniff/*/tls-20261214-*.jsonl           # one day
 
 ### Or look at them on your computer
 
-`--report` runs on Linux, macOS and Windows. Copy the logs over and install pqsniff with
+`--report` runs on Linux, macOS and FreeBSD. Copy the logs over and install pqsniff with
 `cargo install pqsniff` (or use a release binary):
 
 ```sh
